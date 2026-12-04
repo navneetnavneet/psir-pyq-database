@@ -46,6 +46,32 @@ function getStatusPillClass(status) {
   }
 }
 
+// Strict Paper Rank: Paper 1-A (1) -> Paper I-B (2) -> Paper II-A (3) -> Paper II-B (4)
+function getPaperRank(paper) {
+  const p = (paper || '').toLowerCase();
+  if (p.includes('1-a') || p.includes('i-a')) return 1;
+  if (p.includes('1-b') || p.includes('i-b')) return 2;
+  if (p.includes('2-a') || p.includes('ii-a')) return 3;
+  if (p.includes('2-b') || p.includes('ii-b')) return 4;
+  return 99;
+}
+
+// Natural Question Number Rank: '1' -> 100, '1a' -> 101, '1b' -> 102, ..., '8c' -> 803
+function getQuestionRank(qNum) {
+  const raw = (qNum || '').trim().toLowerCase();
+  const match = raw.match(/^(\d+)([a-z]*)$/);
+  if (!match) return 9999;
+  const numPart = parseInt(match[1], 10) * 100;
+  const letterPart = match[2] ? (match[2].charCodeAt(0) - 96) : 0;
+  return numPart + letterPart;
+}
+
+function comparePaperAndQuestion(a, b) {
+  const paperDiff = getPaperRank(a.paper) - getPaperRank(b.paper);
+  if (paperDiff !== 0) return paperDiff;
+  return getQuestionRank(a.qNum) - getQuestionRank(b.qNum);
+}
+
 function loadUserProgress() {
   try {
     return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
@@ -64,7 +90,7 @@ function splitTags(raw) {
   return raw.split(',').map(t => t.trim()).filter(Boolean);
 }
 
-// RFC 4180 compliant CSV Parser (handles quoted multiline fields & commas)
+// RFC 4180 compliant CSV Parser
 function parseCSV(text) {
   const rows = [];
   let row = [];
@@ -130,7 +156,7 @@ async function init() {
 
     for (let i = 1; i < matrix.length; i++) {
       const cols = matrix[i];
-      if (!cols || cols.every(c => !c)) continue; // Skip empty rows
+      if (!cols || cols.every(c => !c)) continue;
 
       const obj = {};
       headers.forEach((h, idx) => {
@@ -140,7 +166,7 @@ async function init() {
       if (!obj['Question'] && !obj['Year']) continue;
 
       const cleanYear = obj['Year'] ? String(Math.round(Number(obj['Year']))) : '';
-      const uid = `${cleanYear}_${obj['Question Number']}_${i}`;
+      const uid = `${cleanYear}_${obj['Paper']}_${obj['Question Number']}_${i}`;
 
       records.push({
         id: uid,
@@ -163,7 +189,7 @@ async function init() {
     document.getElementById('databaseViewport').innerHTML = `
       <div class="empty-state">
         <strong>Could not load "${CSV_FILENAME}"</strong><br><br>
-        Ensure <code>${CSV_FILENAME}</code> is in the exact same folder as <code>index.html</code> and served over HTTP/GitHub Pages (browsers block <code>fetch()</code> on local <code>file://</code> paths).
+        Ensure <code>${CSV_FILENAME}</code> is in the exact same folder as <code>index.html</code> and served over HTTP/GitHub Pages.
       </div>
     `;
   }
@@ -184,7 +210,7 @@ function populateFilterDropdowns() {
     if (r.marks) marks.add(r.marks);
   });
 
-  fillSelect('paperFilter', Array.from(papers).sort());
+  fillSelect('paperFilter', Array.from(papers).sort((a, b) => getPaperRank(a) - getPaperRank(b)));
   fillSelect('topicFilter', Array.from(topics).sort());
   fillSelect('subtopicFilter', Array.from(subtopics).sort());
   fillSelect('yearFilter', Array.from(years).sort((a, b) => Number(b) - Number(a)));
@@ -234,14 +260,22 @@ function applyFiltersAndRender() {
     return true;
   });
 
-  // Sort
+  // Sort: Default is Year (Newest -> Oldest) -> Paper (1-A, I-B, II-A, II-B) -> Question Number (1a..8c)
   results.sort((a, b) => {
+    const yearA = Number(a.year) || 0;
+    const yearB = Number(b.year) || 0;
+
     if (state.sortBy === 'year-desc') {
-      return (Number(b.year) || 0) - (Number(a.year) || 0);
+      if (yearB !== yearA) return yearB - yearA;
+      return comparePaperAndQuestion(a, b);
     } else if (state.sortBy === 'year-asc') {
-      return (Number(a.year) || 0) - (Number(b.year) || 0);
+      if (yearA !== yearB) return yearA - yearB;
+      return comparePaperAndQuestion(a, b);
     } else if (state.sortBy === 'paper-asc') {
-      return a.paper.localeCompare(b.paper) || (Number(b.year) || 0) - (Number(a.year) || 0);
+      const paperDiff = getPaperRank(a.paper) - getPaperRank(b.paper);
+      if (paperDiff !== 0) return paperDiff;
+      if (yearB !== yearA) return yearB - yearA;
+      return getQuestionRank(a.qNum) - getQuestionRank(b.qNum);
     }
     return 0;
   });
@@ -307,7 +341,6 @@ function renderCurrentView() {
     return;
   }
 
-  // Paginated Views (Table & Gallery)
   const totalPages = Math.ceil(state.filteredRows.length / PAGE_SIZE);
   const start = (state.currentPage - 1) * PAGE_SIZE;
   const pageItems = state.filteredRows.slice(start, start + PAGE_SIZE);
@@ -364,7 +397,7 @@ function renderTableView(container, rows, offset) {
                   <div>${renderPillsHTML(r.topics, 'topic')}</div>
                   <div style="margin-top:0.2rem">${renderPillsHTML(r.subtopics, 'subtopic')}</div>
                 </td>
-                <td style="white-space:nowrap;font-size:0.82rem;color:var(--text-secondary)">${escapeHtml(r.marks)}</td>
+                <td style="white-space:nowrap;font-family:var(--font-mono);font-size:0.78rem;color:var(--text-secondary)">${escapeHtml(r.marks)}</td>
                 <td><span class="pill ${getStatusPillClass(status)}" onclick="openDrawer(${globalIdx})">${status}</span></td>
               </tr>
             `;
@@ -424,6 +457,7 @@ function renderGroupedView(container) {
 
   const sortedKeys = Array.from(groups.keys()).sort((a, b) => {
     if (field === 'Year') return (Number(b) || 0) - (Number(a) || 0);
+    if (field === 'Paper') return getPaperRank(a) - getPaperRank(b);
     return a.localeCompare(b);
   });
 
@@ -500,7 +534,7 @@ window.openDrawer = function(filteredIndex) {
     <div class="prop-table">
       <div class="prop-label">Revision Status</div>
       <div>
-        <select id="drawerStatusSelect" style="padding:0.35rem 0.6rem;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-subtle);color:var(--text-primary);font-weight:500;">
+        <select id="drawerStatusSelect" style="padding:0.35rem 0.6rem;border-radius:5px;border:1px solid var(--border-color);background:var(--bg-subtle);color:var(--text-primary);font-weight:500;">
           <option value="Not Started" ${saved.status === 'Not Started' ? 'selected' : ''}>Not Started</option>
           <option value="Revised" ${saved.status === 'Revised' ? 'selected' : ''}>Revised</option>
           <option value="Drafted Answer" ${saved.status === 'Drafted Answer' ? 'selected' : ''}>Drafted Answer</option>
@@ -565,11 +599,10 @@ function closeDrawer() {
 function updateProgressSummary() {
   const total = state.allRows.length;
   const completed = Object.values(state.userProgress).filter(p => p.status && p.status !== 'Not Started').length;
-  document.getElementById('progressSummary').textContent = `${completed} / ${total} Revised`;
+  document.getElementById('progressSummary').textContent = `${completed} / ${total} REVISED`;
 }
 
 function bindEvents() {
-  // View Tabs
   document.querySelectorAll('.view-tab').forEach(tab => {
     tab.addEventListener('click', () => {
       document.querySelectorAll('.view-tab').forEach(t => {
@@ -583,14 +616,12 @@ function bindEvents() {
     });
   });
 
-  // Search
   const searchInput = document.getElementById('searchInput');
   searchInput.addEventListener('input', (e) => {
     state.filters.search = e.target.value.trim();
     applyFiltersAndRender();
   });
 
-  // Dropdowns
   const filterMap = {
     paperFilter: 'paper',
     topicFilter: 'topic',
@@ -624,7 +655,6 @@ function bindEvents() {
     applyFiltersAndRender();
   });
 
-  // Pagination
   document.getElementById('prevPageBtn').addEventListener('click', () => {
     if (state.currentPage > 1) {
       state.currentPage--;
@@ -642,7 +672,6 @@ function bindEvents() {
     }
   });
 
-  // Drawer Controls
   document.getElementById('closeDrawerBtn').addEventListener('click', closeDrawer);
   document.getElementById('drawerBackdrop').addEventListener('click', closeDrawer);
   document.getElementById('prevQuestionBtn').addEventListener('click', () => openDrawer(state.activeDrawerIndex - 1));
@@ -658,7 +687,6 @@ function bindEvents() {
     setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
   });
 
-  // Theme & Font Controls
   document.getElementById('themeToggleBtn').addEventListener('click', () => {
     const html = document.documentElement;
     const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
@@ -667,12 +695,10 @@ function bindEvents() {
     savePrefs();
   });
 
-  const sizes = ['small', 'medium', 'large'];
   document.getElementById('fontDownBtn').addEventListener('click', () => setFontSize('small'));
   document.getElementById('fontResetBtn').addEventListener('click', () => setFontSize('medium'));
   document.getElementById('fontUpBtn').addEventListener('click', () => setFontSize('large'));
 
-  // Export Progress JSON
   document.getElementById('exportProgressBtn').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(state.userProgress, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -683,7 +709,6 @@ function bindEvents() {
     URL.revokeObjectURL(url);
   });
 
-  // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
     if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') {
       e.preventDefault();
